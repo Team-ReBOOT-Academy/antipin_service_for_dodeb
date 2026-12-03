@@ -83,9 +83,8 @@ public class PlatformListenerService {
             );
             EventEnvelope<RecommendationCreatedPayload> recommendationEnvelope =
                     recommendationService.processCandle(envelope, startNanos);
-            heartbeatService.incrementProcessedCandles();
-
             MarketCandleClosedPayload candle = envelope.payload();
+            heartbeatService.recordProcessedCandle(candle.sequenceNumber());
             RecommendationCreatedPayload recommendation = recommendationEnvelope.payload();
 
             log.info("Принята свеча [{}]: runId={}, seq={}, время={}, Open={}, Close={}, High={}, Low={}, Vol={}",

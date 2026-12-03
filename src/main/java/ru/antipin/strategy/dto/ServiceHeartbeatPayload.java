@@ -1,5 +1,7 @@
 package ru.antipin.strategy.dto;
 
+import java.util.Map;
+
 public record ServiceHeartbeatPayload(
         String secretKey,
         String accountId,
@@ -8,9 +10,11 @@ public record ServiceHeartbeatPayload(
         String serviceName,
         String instanceId,
         String status,
-        String version,
-        long uptimeSeconds,
+        String startedAt,
+        String sentAt,
         long processedCandles,
-        long publishedRecommendations
+        long publishedRecommendations,
+        Long lastProcessedSequenceNumber,
+        Map<String, Object> metadata
 ) {
 }

@@ -54,8 +54,8 @@ class HeartbeatServiceTest {
         when(kafkaTemplate.send(eq("account.service.heartbeat"), eq("antipin-aa"), anyString()))
                 .thenReturn(future);
 
-        heartbeatService.incrementProcessedCandles();
-        heartbeatService.incrementProcessedCandles();
+        heartbeatService.recordProcessedCandle(10L);
+        heartbeatService.recordProcessedCandle(11L);
         heartbeatService.incrementPublishedRecommendations();
 
         heartbeatService.sendHeartbeat();
@@ -80,11 +80,14 @@ class HeartbeatServiceTest {
         assertEquals("rsi-reversal", payload.strategyId());
         assertEquals("antipin_service_for_dodeb", payload.serviceName());
         assertEquals("UP", payload.status());
-        assertEquals("1.0.0", payload.version());
+        assertNotNull(payload.startedAt());
+        assertNotNull(payload.sentAt());
         assertEquals(heartbeatService.getInstanceId(), payload.instanceId());
         assertFalse(payload.instanceId().isBlank());
         assertEquals(2L, payload.processedCandles());
         assertEquals(1L, payload.publishedRecommendations());
+        assertEquals(11L, payload.lastProcessedSequenceNumber());
+        assertEquals("1.0.0", payload.metadata().get("appVersion"));
     }
 
     @Test

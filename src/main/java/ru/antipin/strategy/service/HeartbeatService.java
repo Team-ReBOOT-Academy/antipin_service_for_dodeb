@@ -10,10 +10,11 @@ import org.springframework.stereotype.Service;
 import ru.antipin.strategy.dto.ServiceHeartbeatPayload;
 import ru.antipin.strategy.event.EventEnvelope;
 
-import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class HeartbeatService {
@@ -32,9 +33,10 @@ public class HeartbeatService {
     private final String serviceName;
     private final String version;
     private final String instanceId;
-    private final Instant startedAt;
+    private final String startedAt;
     private final AtomicLong processedCandles = new AtomicLong(0);
     private final AtomicLong publishedRecommendations = new AtomicLong(0);
+    private final AtomicReference<Long> lastProcessedSequenceNumber = new AtomicReference<>(null);
 
     public HeartbeatService(
             KafkaTemplate<String, String> kafkaTemplate,
@@ -57,7 +59,14 @@ public class HeartbeatService {
         this.serviceName = serviceName;
         this.version = version;
         this.instanceId = UUID.randomUUID().toString();
-        this.startedAt = Instant.now();
+        this.startedAt = Instant.now().toString();
+    }
+
+    public void recordProcessedCandle(Long sequenceNumber) {
+        processedCandles.incrementAndGet();
+        if (sequenceNumber != null) {
+            lastProcessedSequenceNumber.set(sequenceNumber);
+        }
     }
 
     public void incrementProcessedCandles() {
@@ -76,14 +85,18 @@ public class HeartbeatService {
         return publishedRecommendations.get();
     }
 
+    public Long getLastProcessedSequenceNumber() {
+        return lastProcessedSequenceNumber.get();
+    }
+
     public String getInstanceId() {
         return instanceId;
     }
 
-    @Scheduled(fixedRate = 5000, initialDelay = 5000)
+    @Scheduled(fixedRate = 5000, initialDelay = 3000)
     public void sendHeartbeat() {
         try {
-            long uptimeSeconds = Math.max(0L, Duration.between(startedAt, Instant.now()).getSeconds());
+            String sentAt = Instant.now().toString();
             ServiceHeartbeatPayload payload = new ServiceHeartbeatPayload(
                     secretKey,
                     accountId,
@@ -92,10 +105,12 @@ public class HeartbeatService {
                     serviceName,
                     instanceId,
                     STATUS_UP,
-                    version,
-                    uptimeSeconds,
+                    startedAt,
+                    sentAt,
                     processedCandles.get(),
-                    publishedRecommendations.get()
+                    publishedRecommendations.get(),
+                    lastProcessedSequenceNumber.get(),
+                    Map.of("appVersion", version)
             );
 
             EventEnvelope<ServiceHeartbeatPayload> envelope = EventEnvelope.create(
@@ -112,8 +127,9 @@ public class HeartbeatService {
                         if (ex != null) {
                             log.warn("Не удалось доставить heartbeat в Kafka: {}", ex.getMessage());
                         } else {
-                            log.debug("Heartbeat отправлен: instanceId={}, status={}, candles={}, recs={}",
-                                    instanceId, STATUS_UP, payload.processedCandles(), payload.publishedRecommendations());
+                            log.debug("Heartbeat отправлен: instanceId={}, status={}, candles={}, recs={}, lastSeq={}",
+                                    instanceId, STATUS_UP, payload.processedCandles(),
+                                    payload.publishedRecommendations(), payload.lastProcessedSequenceNumber());
                         }
                     });
         } catch (Exception e) {
