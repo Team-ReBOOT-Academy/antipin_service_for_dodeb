@@ -180,4 +180,105 @@ class PlatformListenerServiceTest {
         assertDoesNotThrow(() -> listenerService.onCandleClosed(sampleCandleJson));
         verifyNoInteractions(kafkaTemplate);
     }
+
+    @Test
+    void shouldContinueProcessingValidCandleAfterBadCandles() throws Exception {
+        String registrationOkJson = """
+                {
+                  "eventId": "reg-res-3",
+                  "eventType": "account.registration.result",
+                  "schemaVersion": "1.0",
+                  "occurredAt": "2026-09-24T08:00:01Z",
+                  "correlationId": "reg-antipin-aa",
+                  "causationId": "reg-req-1",
+                  "producer": "registration-service",
+                  "payload": {
+                    "secretKey": "test-secret-key",
+                    "accountId": "antipin-aa",
+                    "groupId": "МПБ-401",
+                    "strategyId": "rsi-reversal",
+                    "serviceName": "antipin_service_for_dodeb",
+                    "status": "REGISTERED",
+                    "reason": "Account service has been registered."
+                  }
+                }
+                """;
+        listenerService.onRegistrationResult(registrationOkJson);
+
+        // 1. Подаем серию «плохих» свечей: пустая строка, битый JSON, неверный eventType, нет цены close, нечисловая цена
+        assertDoesNotThrow(() -> listenerService.onCandleClosed(null));
+        assertDoesNotThrow(() -> listenerService.onCandleClosed(""));
+        assertDoesNotThrow(() -> listenerService.onCandleClosed("{broken json"));
+        assertDoesNotThrow(() -> listenerService.onCandleClosed("""
+                {
+                  "eventId": "bad-evt-type",
+                  "eventType": "unknown.event",
+                  "schemaVersion": "1.0",
+                  "occurredAt": "2026-09-24T08:15:01Z",
+                  "correlationId": "corr-bad-1",
+                  "producer": "loader",
+                  "payload": {}
+                }
+                """));
+        assertDoesNotThrow(() -> listenerService.onCandleClosed("""
+                {
+                  "eventId": "bad-candle-missing-fields",
+                  "eventType": "market.candle.closed",
+                  "schemaVersion": "1.0",
+                  "occurredAt": "2026-09-24T08:15:01Z",
+                  "correlationId": "corr-bad-2",
+                  "producer": "loader",
+                  "payload": {
+                    "runId": "run-42",
+                    "groupId": "market",
+                    "sequenceNumber": 1,
+                    "open": "281.10",
+                    "high": "281.80",
+                    "low": "280.90",
+                    "volume": 100
+                  }
+                }
+                """));
+        assertDoesNotThrow(() -> listenerService.onCandleClosed("""
+                {
+                  "eventId": "bad-candle-nan-price",
+                  "eventType": "market.candle.closed",
+                  "schemaVersion": "1.0",
+                  "occurredAt": "2026-09-24T08:15:01Z",
+                  "correlationId": "corr-bad-3",
+                  "producer": "loader",
+                  "payload": {
+                    "runId": "run-42",
+                    "groupId": "market",
+                    "instrument": {"ticker": "SBER", "currency": "RUB", "lotSize": 10},
+                    "timeframe": "1m",
+                    "sequenceNumber": 2,
+                    "candleTime": "2026-09-24T08:15:00Z",
+                    "open": "281.10",
+                    "high": "281.80",
+                    "low": "280.90",
+                    "close": "NOT_A_NUMBER",
+                    "volume": 100,
+                    "isWarmup": false
+                  }
+                }
+                """));
+
+        // Ни одна плохая свеча не должна привести к отправке рекомендации
+        verifyNoInteractions(kafkaTemplate);
+
+        // 2. Подаем нормальную свечу сразу после серии плохих — слушатель должен продолжить работу
+        CompletableFuture<SendResult<String, String>> future = CompletableFuture.completedFuture(null);
+        when(kafkaTemplate.send(anyString(), anyString(), anyString())).thenReturn(future);
+
+        String sampleCandleJson;
+        try (InputStream is = getClass().getResourceAsStream("/sample-candle-closed-event.json")) {
+            assertNotNull(is);
+            sampleCandleJson = new String(is.readAllBytes(), StandardCharsets.UTF_8);
+        }
+
+        assertDoesNotThrow(() -> listenerService.onCandleClosed(sampleCandleJson));
+        verify(kafkaTemplate, times(1))
+                .send(eq("strategy.recommendation.created"), eq("antipin-aa"), anyString());
+    }
 }
