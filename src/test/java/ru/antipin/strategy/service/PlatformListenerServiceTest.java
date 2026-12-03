@@ -45,10 +45,23 @@ class PlatformListenerServiceTest {
                 "antipin_service_for_dodeb"
         );
 
+        HeartbeatService heartbeatService = new HeartbeatService(
+                kafkaTemplate,
+                objectMapper,
+                "account.service.heartbeat",
+                "test-secret-key",
+                "antipin-aa",
+                "МПБ-401",
+                "rsi-reversal",
+                "antipin_service_for_dodeb",
+                "1.0.0"
+        );
+
         listenerService = new PlatformListenerService(
                 objectMapper,
                 recommendationService,
                 kafkaTemplate,
+                heartbeatService,
                 "antipin-aa",
                 "strategy.recommendation.created"
         );

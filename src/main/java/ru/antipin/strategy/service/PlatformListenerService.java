@@ -19,6 +19,7 @@ public class PlatformListenerService {
     private final ObjectMapper objectMapper;
     private final RecommendationService recommendationService;
     private final KafkaTemplate<String, String> kafkaTemplate;
+    private final HeartbeatService heartbeatService;
     private final String accountId;
     private final String recommendationsTopic;
     private volatile boolean registered = false;
@@ -28,12 +29,14 @@ public class PlatformListenerService {
             ObjectMapper objectMapper,
             RecommendationService recommendationService,
             KafkaTemplate<String, String> kafkaTemplate,
+            HeartbeatService heartbeatService,
             @Value("${app.strategy.account-id}") String accountId,
             @Value("${app.kafka.topics.recommendations}") String recommendationsTopic
     ) {
         this.objectMapper = objectMapper;
         this.recommendationService = recommendationService;
         this.kafkaTemplate = kafkaTemplate;
+        this.heartbeatService = heartbeatService;
         this.accountId = accountId;
         this.recommendationsTopic = recommendationsTopic;
     }
@@ -80,6 +83,7 @@ public class PlatformListenerService {
             );
             EventEnvelope<RecommendationCreatedPayload> recommendationEnvelope =
                     recommendationService.processCandle(envelope, startNanos);
+            heartbeatService.incrementProcessedCandles();
 
             MarketCandleClosedPayload candle = envelope.payload();
             RecommendationCreatedPayload recommendation = recommendationEnvelope.payload();
@@ -111,6 +115,7 @@ public class PlatformListenerService {
                             log.error("Ошибка доставки рекомендации [{} seq={}] в Kafka: {}",
                                     recommendation.instrument(), recommendation.sequenceNumber(), ex.getMessage());
                         } else {
+                            heartbeatService.incrementPublishedRecommendations();
                             log.info("Отправлена рекомендация [{}]: runId={}, seq={}, signal={}, id={}, timeMs={}",
                                     recommendation.instrument(),
                                     recommendation.runId(),
