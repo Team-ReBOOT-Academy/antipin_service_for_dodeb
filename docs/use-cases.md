@@ -16,29 +16,57 @@
 | **UC-4** | Проверка состояния и доступности сервиса (`GET /health`) | Платформа / Оператор | Внешний клиент получает HTTP 200 JSON со статусом `UP` или `DEGRADED` без секретов |
 | **UC-5** | Автоматическая проверка контракта на тестовом примере | Студент-разработчик | Автотесты подтверждают валидацию свечи и точность преобразования в `HOLD` |
 
-### Диаграмма сценариев использования (Use Case Diagram)
+### Диаграммы последовательности (Sequence Diagrams)
+
+#### 1. Запуск, регистрация и контроль доступности (UC-1, UC-4)
 
 ```mermaid
-flowchart LR
-    Student(["Студент / Оператор"])
-    Platform(["Преподавательская платформа / Kafka"])
+sequenceDiagram
+    actor Operator as Студент / Оператор
+    participant Service as Сервис стратегии
+    participant Kafka as Apache Kafka
+    participant Platform as Платформа преподавателя
 
-    subgraph System ["Сервис торговой стратегии (antipin_service_for_dodeb)"]
-        UC1(["UC-1: Запуск и регистрация на платформе"])
-        UC2(["UC-2: Прием свечи и выдача рекомендации HOLD"])
-        UC3(["UC-3: Отклонение некорректной свечи"])
-        UC4(["UC-4: Проверка состояния GET /health"])
-        UC5(["UC-5: Автотест контракта на примере JSON"])
+    Operator->>Service: Запуск сервиса с переменными окружения
+    Service->>Kafka: Подключение (SASL_SSL / SCRAM-SHA-256)
+    Service->>Kafka: Публикация account.registration.request
+    Kafka-->>Platform: Доставка запроса регистрации
+
+    alt Данные и secretKey корректны
+        Platform->>Kafka: Публикация account.registration.result (REGISTERED)
+        Kafka-->>Service: Подтверждение регистрации (REGISTERED)
+    else Ошибка идентификаторов или ключа
+        Platform->>Kafka: Публикация account.registration.result (REJECTED)
+        Kafka-->>Service: Отказ в регистрации (REJECTED)
     end
 
-    Student --> UC1
-    Student --> UC4
-    Student --> UC5
+    loop Каждые 5 секунд
+        Service->>Kafka: Публикация account.service.heartbeat (status = UP)
+    end
 
-    Platform --> UC1
-    Platform --> UC2
-    Platform --> UC3
-    Platform --> UC4
+    Operator->>Service: GET /health
+    Service-->>Operator: HTTP 200 OK (status, service, version, components)
+```
+
+#### 2. Потоковая обработка свечей: валидная свеча и обработка ошибок (UC-2, UC-3)
+
+```mermaid
+sequenceDiagram
+    participant Platform as Платформа преподавателя
+    participant Kafka as Apache Kafka
+    participant Service as Сервис стратегии
+
+    Platform->>Kafka: Публикация market.candle.closed
+    Kafka-->>Service: Доставка события свечи
+    Service->>Service: Проверка обертки EventEnvelope и обязательных полей свечи
+
+    alt Сообщение валидно и регистрация не отклонена
+        Service->>Kafka: Публикация strategy.recommendation.created (HOLD, confidence=0, qty=0)
+        Kafka-->>Platform: Доставка рекомендации со связями (sourceEventId, correlationId, runId)
+    else Невалидный JSON или отсутствуют обязательные поля
+        Service->>Service: Запись предупреждения в журнал без публикации рекомендации
+        Note over Service: Слушатель продолжает чтение следующих свечей
+    end
 ```
 
 ---
