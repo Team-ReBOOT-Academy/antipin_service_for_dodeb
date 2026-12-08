@@ -2,7 +2,6 @@ package ru.antipin.strategy;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.scheduling.annotation.EnableScheduling;
 
 import java.io.BufferedReader;
 import java.nio.charset.StandardCharsets;
@@ -10,7 +9,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 @SpringBootApplication
-@EnableScheduling
 public class TradingStrategyApplication {
 
     public static void main(String[] args) {
