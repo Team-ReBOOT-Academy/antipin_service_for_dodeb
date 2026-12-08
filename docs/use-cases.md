@@ -16,59 +16,6 @@
 | **UC-4** | Проверка состояния и доступности сервиса (`GET /health`) | Платформа / Оператор | Внешний клиент получает HTTP 200 JSON со статусом `UP` или `DEGRADED` без секретов |
 | **UC-5** | Автоматическая проверка контракта на тестовом примере | Студент-разработчик | Автотесты подтверждают валидацию свечи и точность преобразования в `HOLD` |
 
-### Диаграммы последовательности (Sequence Diagrams)
-
-#### 1. Запуск, регистрация и контроль доступности (UC-1, UC-4)
-
-```mermaid
-sequenceDiagram
-    actor Operator as Студент / Оператор
-    participant Service as Сервис стратегии
-    participant Kafka as Apache Kafka
-    participant Platform as Платформа преподавателя
-
-    Operator->>Service: Запуск сервиса с переменными окружения
-    Service->>Kafka: Подключение (SASL_SSL / SCRAM-SHA-256)
-    Service->>Kafka: Публикация account.registration.request
-    Kafka-->>Platform: Доставка запроса регистрации
-
-    alt Данные и secretKey корректны
-        Platform->>Kafka: Публикация account.registration.result (REGISTERED)
-        Kafka-->>Service: Подтверждение регистрации (REGISTERED)
-    else Ошибка идентификаторов или ключа
-        Platform->>Kafka: Публикация account.registration.result (REJECTED)
-        Kafka-->>Service: Отказ в регистрации (REJECTED)
-    end
-
-    loop Каждые 5 секунд
-        Service->>Kafka: Публикация account.service.heartbeat (status = UP)
-    end
-
-    Operator->>Service: GET /health
-    Service-->>Operator: HTTP 200 OK (status, service, version, components)
-```
-
-#### 2. Потоковая обработка свечей: валидная свеча и обработка ошибок (UC-2, UC-3)
-
-```mermaid
-sequenceDiagram
-    participant Platform as Платформа преподавателя
-    participant Kafka as Apache Kafka
-    participant Service as Сервис стратегии
-
-    Platform->>Kafka: Публикация market.candle.closed
-    Kafka-->>Service: Доставка события свечи
-    Service->>Service: Проверка обертки EventEnvelope и обязательных полей свечи
-
-    alt Сообщение валидно и регистрация не отклонена
-        Service->>Kafka: Публикация strategy.recommendation.created (HOLD, confidence=0, qty=0)
-        Kafka-->>Platform: Доставка рекомендации со связями (sourceEventId, correlationId, runId)
-    else Невалидный JSON или отсутствуют обязательные поля
-        Service->>Service: Запись предупреждения в журнал без публикации рекомендации
-        Note over Service: Слушатель продолжает чтение следующих свечей
-    end
-```
-
 ---
 
 ## UC-1. Запуск сервиса и регистрация на платформе
@@ -91,6 +38,31 @@ sequenceDiagram
   * **А2 — Временная недоступность брокера Kafka при старте:** При превышении таймаута ожидания метаданных сервис фиксирует ошибку отправки запроса регистрации в журнале, но не завершается аварийно — HTTP-проверка доступности продолжает работать, а слушатели ожидают восстановления связи.
   * **А3 — Отсутствие обязательных сетевых настроек (например, пустой адрес брокера):** Инициализация клиента Kafka завершается ошибкой конфигурации на этапе запуска до начала работы.
 * **Наблюдаемый результат:** В журнале сервиса зафиксирована успешная авторизация (`REGISTERED`), на веб-интерфейсе платформы сервис отображается зарегистрированным с корректным ФИО и учебной группой `МПБ-401`, а подписки на топики активны.
+
+### Диаграмма последовательности (UC-1)
+
+```mermaid
+sequenceDiagram
+    actor Operator as Студент / Оператор
+    participant Service as Сервис стратегии
+    participant Kafka as Apache Kafka
+    participant Platform as Платформа преподавателя
+
+    Operator->>Service: Запуск сервиса с переменными окружения
+    Service->>Kafka: Подключение по SASL_SSL (SCRAM-SHA-256)
+    Service->>Kafka: Публикация account.registration.request (secretKey, accountId, groupId, strategyId)
+    Kafka-->>Platform: Доставка запроса регистрации
+
+    alt Данные и secretKey корректны
+        Platform->>Kafka: Публикация account.registration.result (status = REGISTERED)
+        Kafka-->>Service: Подтверждение регистрации
+        Service->>Service: Фиксация статуса REGISTERED в журнале
+    else Ошибка идентификаторов или secretKey
+        Platform->>Kafka: Публикация account.registration.result (status = REJECTED)
+        Kafka-->>Service: Отказ в регистрации
+        Service->>Service: Запись причины отказа и блокировка отправки рекомендаций
+    end
+```
 
 ---
 
@@ -125,6 +97,23 @@ sequenceDiagram
   * **А3 — Сбой доставки при публикации в Kafka:** Если при отправке рекомендации брокер временно недоступен, ошибка фиксируется в журнале без падения процесса.
 * **Наблюдаемый результат:** В топик `strategy.recommendation.created` доставлено ровно одно валидное сообщение `HOLD`, связанное с исходной свечой по `sourceEventId`, `correlationId`, `causationId`, `runId` и `sequenceNumber`; платформа принимает рекомендацию без ошибок контракта и учитывает её до закрытия окна ожидания.
 
+### Диаграмма последовательности (UC-2)
+
+```mermaid
+sequenceDiagram
+    participant Platform as Платформа преподавателя
+    participant Kafka as Apache Kafka
+    participant Service as Сервис стратегии
+
+    Platform->>Kafka: Публикация market.candle.closed (runId, instrument, sequenceNumber, OHLCV)
+    Kafka-->>Service: Доставка события свечи
+    Service->>Service: Валидация обертки EventEnvelope и полей свечи
+    Service->>Service: Формирование рекомендации HOLD (confidence=0, suggestedQuantity=0)
+    Service->>Kafka: Публикация strategy.recommendation.created (sourceEventId, correlationId, causationId)
+    Kafka-->>Platform: Доставка рекомендации до закрытия окна ожидания
+    Platform->>Platform: Прием рекомендации без ошибок контракта
+```
+
 ---
 
 ## UC-3. Обработка некорректного или неполного входящего сообщения свечи
@@ -145,6 +134,28 @@ sequenceDiagram
   * **А2 — Некорректное числовое или ценовое значение (например, отрицательный `lotSize` или пустая строка вместо цены `close`):** Сервис отклоняет свечу как некорректную до построения рекомендации.
 * **Наблюдаемый результат:** Рекомендация для некорректного сообщения в топик `strategy.recommendation.created` **не отправляется**, в журнале зафиксирована причина отклонения, а получатель сообщений продолжает штатно принимать последующие корректные свечи без перезапуска.
 
+### Диаграмма последовательности (UC-3)
+
+```mermaid
+sequenceDiagram
+    participant Source as Внешний источник / Платформа
+    participant Kafka as Apache Kafka
+    participant Service as Сервис стратегии
+
+    Source->>Kafka: Публикация битого JSON или неполного события
+    Kafka-->>Service: Доставка сообщения из топика свечей
+    Service->>Service: Попытка разбора JSON и проверка обязательных полей
+
+    alt Ошибка структуры JSON или отсутствуют обязательные поля
+        Service->>Service: Отклонение сообщения и запись предупреждения в журнал
+        Note over Service: В strategy.recommendation.created ничего не отправляется
+    end
+
+    Source->>Kafka: Публикация следующей валидной свечи
+    Kafka-->>Service: Доставка следующей свечи
+    Note over Service: Получатель продолжает штатную работу без перезапуска
+```
+
 ---
 
 ## UC-4. Проверка состояния и доступности сервиса (`GET /health`)
@@ -162,6 +173,23 @@ sequenceDiagram
   * **А2 — Сервис не запущен или аварийно остановлен:** HTTP-запрос завершается ошибкой соединения или таймаутом на стороне клиента.
 * **Наблюдаемый результат:** Клиент получает актуальный статус сервиса в формате JSON с кодом `HTTP 200 OK` без утечки конфиденциальной информации.
 
+### Диаграмма последовательности (UC-4)
+
+```mermaid
+sequenceDiagram
+    actor Client as Платформа / Оператор
+    participant Service as Сервис стратегии
+
+    Client->>Service: GET /health (без авторизации)
+    Service->>Service: Сбор состояния подсистем
+
+    alt Все компоненты работают штатно
+        Service-->>Client: HTTP 200 OK (status = "UP", service, version, components)
+    else Деградация внутреннего компонента
+        Service-->>Client: HTTP 200 OK (status = "DEGRADED", безопасное описание)
+    end
+```
+
 ---
 
 ## UC-5. Автоматическая проверка преобразования свечи в рекомендацию `HOLD`
@@ -178,3 +206,23 @@ sequenceDiagram
 * **Значимые альтернативы и ошибки:**
   * **А1 — Нарушение контракта в коде или потеря сквозного идентификатора:** Автоматический тест завершается ошибкой и указывает, какое поле сформировано неверно; сборка считается неуспешной до устранения расхождения.
 * **Наблюдаемый результат:** Автоматические тесты успешно проходят на эталонном сообщении и граничных случаях, подтверждая соблюдение контрактов Глав 5, 7 и 8 до запуска на учебном стенде.
+
+### Диаграмма последовательности (UC-5)
+
+```mermaid
+sequenceDiagram
+    actor Dev as Студент-разработчик
+    participant Runner as Система сборки и тестов
+    participant Fixture as Эталонный и битый JSON
+    participant Service as Сервис стратегии
+
+    Dev->>Runner: Запуск автотестов (./mvnw test)
+    Runner->>Fixture: Загрузка эталонной свечи
+    Runner->>Service: Передача эталонной свечи на обработку
+    Service-->>Runner: Событие HOLD со связями (sourceEventId, correlationId, runId)
+    Runner->>Runner: Проверка всех полей контракта
+
+    Runner->>Service: Передача некорректных сообщений (битый JSON, нет полей)
+    Service-->>Runner: Отклонение без падения обработчика
+    Runner-->>Dev: Итог: BUILD SUCCESS (все тесты пройдены)
+```
