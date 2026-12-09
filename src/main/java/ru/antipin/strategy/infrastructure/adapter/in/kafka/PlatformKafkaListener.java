@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import ru.antipin.strategy.application.port.in.ProcessCandleUseCase;
 import ru.antipin.strategy.application.port.in.RegisterServiceUseCase;
 import ru.antipin.strategy.domain.model.Candle;
+import ru.antipin.strategy.domain.model.SessionPhase;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.EventEnvelope;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.InstrumentPayload;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.MarketCandleClosedPayload;
@@ -122,6 +123,8 @@ public class PlatformKafkaListener {
                 payload.timeframe(),
                 payload.sequenceNumber(),
                 payload.candleTime(),
+                payload.tradingDate(),
+                SessionPhase.fromString(payload.sessionPhase()),
                 Candle.parsePositivePrice(payload.open(), "payload.open"),
                 Candle.parsePositivePrice(payload.high(), "payload.high"),
                 Candle.parsePositivePrice(payload.low(), "payload.low"),

@@ -12,15 +12,18 @@ import ru.antipin.strategy.application.port.in.SendHeartbeatUseCase;
 import ru.antipin.strategy.application.port.out.HeartbeatPublisherPort;
 import ru.antipin.strategy.application.port.out.RecommendationPublisherPort;
 import ru.antipin.strategy.application.port.out.RegistrationGatewayPort;
+import ru.antipin.strategy.application.port.out.StrategyStateRepository;
 import ru.antipin.strategy.application.state.ServiceRuntimeState;
 import ru.antipin.strategy.application.usecase.GetHealthInteractor;
 import ru.antipin.strategy.application.usecase.ProcessCandleInteractor;
 import ru.antipin.strategy.application.usecase.RegisterServiceInteractor;
 import ru.antipin.strategy.application.usecase.SendHeartbeatInteractor;
+import ru.antipin.strategy.domain.strategy.RsiReversalEngine;
+import ru.antipin.strategy.domain.strategy.RsiStrategyParameters;
 
 /**
  * Конфигурация DI (Composition Root): связывает чистые Use Case интерактор-бины
- * с инфраструктурными адаптерами Spring Boot и Kafka.
+ * и параметры торговой стратегии с инфраструктурными адаптерами Spring Boot и Kafka.
  */
 @Configuration
 @EnableScheduling
@@ -50,6 +53,32 @@ public class ApplicationConfig {
     }
 
     @Bean
+    public RsiStrategyParameters rsiStrategyParameters(
+            @Value("${app.strategy.rsi.period:14}") int rsiPeriod,
+            @Value("${app.strategy.rsi.min-candles:15}") int minCandles,
+            @Value("${app.strategy.rsi.window-size:50}") int windowSize,
+            @Value("${app.strategy.rsi.oversold:30.0}") double oversoldThreshold,
+            @Value("${app.strategy.rsi.overbought:70.0}") double overboughtThreshold,
+            @Value("${app.strategy.rsi.lots-per-trade:1}") int lotsPerTrade,
+            @Value("${app.strategy.rsi.allow-short:false}") boolean allowShort
+    ) {
+        return new RsiStrategyParameters(
+                rsiPeriod,
+                minCandles,
+                windowSize,
+                oversoldThreshold,
+                overboughtThreshold,
+                lotsPerTrade,
+                allowShort
+        );
+    }
+
+    @Bean
+    public RsiReversalEngine rsiReversalEngine() {
+        return new RsiReversalEngine();
+    }
+
+    @Bean
     public ServiceRuntimeState serviceRuntimeState() {
         return new ServiceRuntimeState();
     }
@@ -57,9 +86,18 @@ public class ApplicationConfig {
     @Bean
     public ProcessCandleUseCase processCandleUseCase(
             ServiceRuntimeState runtimeState,
+            StrategyStateRepository strategyStateRepository,
+            RsiReversalEngine rsiReversalEngine,
+            RsiStrategyParameters rsiStrategyParameters,
             RecommendationPublisherPort recommendationPublisherPort
     ) {
-        return new ProcessCandleInteractor(runtimeState, recommendationPublisherPort);
+        return new ProcessCandleInteractor(
+                runtimeState,
+                strategyStateRepository,
+                rsiReversalEngine,
+                rsiStrategyParameters,
+                recommendationPublisherPort
+        );
     }
 
     @Bean

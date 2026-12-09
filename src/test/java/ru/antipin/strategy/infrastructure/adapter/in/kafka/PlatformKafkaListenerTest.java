@@ -15,10 +15,13 @@ import ru.antipin.strategy.application.config.StrategySettings;
 import ru.antipin.strategy.application.state.ServiceRuntimeState;
 import ru.antipin.strategy.application.usecase.ProcessCandleInteractor;
 import ru.antipin.strategy.application.usecase.RegisterServiceInteractor;
+import ru.antipin.strategy.domain.strategy.RsiReversalEngine;
+import ru.antipin.strategy.domain.strategy.RsiStrategyParameters;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.EventEnvelope;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.RecommendationCreatedPayload;
 import ru.antipin.strategy.infrastructure.adapter.out.kafka.KafkaRecommendationPublisher;
 import ru.antipin.strategy.infrastructure.adapter.out.kafka.KafkaRegistrationGateway;
+import ru.antipin.strategy.infrastructure.adapter.out.persistence.InMemoryStrategyStateRepository;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -71,7 +74,13 @@ class PlatformKafkaListenerTest {
         listener = new PlatformKafkaListener(
                 objectMapper,
                 new RegisterServiceInteractor(settings, runtimeState, registrationGateway),
-                new ProcessCandleInteractor(runtimeState, recommendationPublisher)
+                new ProcessCandleInteractor(
+                        runtimeState,
+                        new InMemoryStrategyStateRepository(),
+                        new RsiReversalEngine(),
+                        RsiStrategyParameters.defaults(),
+                        recommendationPublisher
+                )
         );
     }
 

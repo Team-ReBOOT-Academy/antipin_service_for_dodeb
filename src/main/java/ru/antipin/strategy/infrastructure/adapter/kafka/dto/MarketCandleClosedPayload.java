@@ -7,6 +7,8 @@ public record MarketCandleClosedPayload(
         String timeframe,
         Long sequenceNumber,
         String candleTime,
+        String tradingDate,
+        String sessionPhase,
         String open,
         String high,
         String low,
