@@ -8,7 +8,9 @@ import ru.antipin.strategy.application.config.StrategySettings;
 import ru.antipin.strategy.application.port.in.GetHealthUseCase;
 import ru.antipin.strategy.application.port.in.ProcessCandleUseCase;
 import ru.antipin.strategy.application.port.in.RegisterServiceUseCase;
+import ru.antipin.strategy.application.port.in.RestoreStrategyStateUseCase;
 import ru.antipin.strategy.application.port.in.SendHeartbeatUseCase;
+import ru.antipin.strategy.application.port.out.DatabaseHealthPort;
 import ru.antipin.strategy.application.port.out.HeartbeatPublisherPort;
 import ru.antipin.strategy.application.port.out.RecommendationPublisherPort;
 import ru.antipin.strategy.application.port.out.RegistrationGatewayPort;
@@ -17,13 +19,14 @@ import ru.antipin.strategy.application.state.ServiceRuntimeState;
 import ru.antipin.strategy.application.usecase.GetHealthInteractor;
 import ru.antipin.strategy.application.usecase.ProcessCandleInteractor;
 import ru.antipin.strategy.application.usecase.RegisterServiceInteractor;
+import ru.antipin.strategy.application.usecase.RestoreStrategyStateInteractor;
 import ru.antipin.strategy.application.usecase.SendHeartbeatInteractor;
 import ru.antipin.strategy.domain.strategy.RsiReversalEngine;
 import ru.antipin.strategy.domain.strategy.RsiStrategyParameters;
 
 /**
  * Конфигурация DI (Composition Root): связывает чистые Use Case интерактор-бины
- * и параметры торговой стратегии с инфраструктурными адаптерами Spring Boot и Kafka.
+ * и параметры торговой стратегии с инфраструктурными адаптерами Spring Boot, PostgreSQL и Kafka.
  */
 @Configuration
 @EnableScheduling
@@ -101,6 +104,19 @@ public class ApplicationConfig {
     }
 
     @Bean
+    public RestoreStrategyStateUseCase restoreStrategyStateUseCase(
+            StrategyStateRepository strategyStateRepository,
+            ServiceRuntimeState runtimeState,
+            RsiStrategyParameters rsiStrategyParameters
+    ) {
+        return new RestoreStrategyStateInteractor(
+                strategyStateRepository,
+                runtimeState,
+                rsiStrategyParameters
+        );
+    }
+
+    @Bean
     public RegisterServiceUseCase registerServiceUseCase(
             StrategySettings settings,
             ServiceRuntimeState runtimeState,
@@ -119,7 +135,10 @@ public class ApplicationConfig {
     }
 
     @Bean
-    public GetHealthUseCase getHealthUseCase(StrategySettings settings) {
-        return new GetHealthInteractor(settings);
+    public GetHealthUseCase getHealthUseCase(
+            StrategySettings settings,
+            DatabaseHealthPort databaseHealthPort
+    ) {
+        return new GetHealthInteractor(settings, databaseHealthPort);
     }
 }

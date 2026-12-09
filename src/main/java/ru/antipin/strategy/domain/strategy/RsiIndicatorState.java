@@ -3,12 +3,31 @@ package ru.antipin.strategy.domain.strategy;
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 
 /**
  * Мутируемое состояние скользящего окна свечей, индикатора RSI и внутридневной позиции
  * для конкретной тройки (runId, instrument, tradingDate).
  */
 public class RsiIndicatorState {
+
+    public record Snapshot(
+            List<BigDecimal> closeWindow,
+            int totalCandlesSeen,
+            BigDecimal prevClose,
+            double sumInitialGain,
+            double sumInitialLoss,
+            double avgGain,
+            double avgLoss,
+            Double prevRsi,
+            Double currentRsi,
+            boolean oversoldArmed,
+            double minRsiInZone,
+            boolean overboughtArmed,
+            double maxRsiInZone,
+            int positionLots
+    ) {
+    }
 
     private final Deque<BigDecimal> closeWindow = new ArrayDeque<>();
     private final int maxWindowSize;
@@ -31,6 +50,55 @@ public class RsiIndicatorState {
 
     public RsiIndicatorState(int maxWindowSize) {
         this.maxWindowSize = maxWindowSize;
+    }
+
+    public static RsiIndicatorState fromSnapshot(Snapshot snapshot, int maxWindowSize) {
+        RsiIndicatorState state = new RsiIndicatorState(maxWindowSize);
+        if (snapshot.closeWindow() != null) {
+            for (BigDecimal price : snapshot.closeWindow()) {
+                state.closeWindow.addLast(price);
+                while (state.closeWindow.size() > maxWindowSize) {
+                    state.closeWindow.pollFirst();
+                }
+            }
+        }
+        state.totalCandlesSeen = snapshot.totalCandlesSeen();
+        state.prevClose = snapshot.prevClose();
+        state.sumInitialGain = snapshot.sumInitialGain();
+        state.sumInitialLoss = snapshot.sumInitialLoss();
+        state.avgGain = snapshot.avgGain();
+        state.avgLoss = snapshot.avgLoss();
+        state.prevRsi = snapshot.prevRsi();
+        state.currentRsi = snapshot.currentRsi();
+        state.oversoldArmed = snapshot.oversoldArmed();
+        state.minRsiInZone = snapshot.minRsiInZone();
+        state.overboughtArmed = snapshot.overboughtArmed();
+        state.maxRsiInZone = snapshot.maxRsiInZone();
+        state.positionLots = snapshot.positionLots();
+        return state;
+    }
+
+    public synchronized Snapshot toSnapshot() {
+        return new Snapshot(
+                List.copyOf(closeWindow),
+                totalCandlesSeen,
+                prevClose,
+                sumInitialGain,
+                sumInitialLoss,
+                avgGain,
+                avgLoss,
+                prevRsi,
+                currentRsi,
+                oversoldArmed,
+                minRsiInZone,
+                overboughtArmed,
+                maxRsiInZone,
+                positionLots
+        );
+    }
+
+    public synchronized RsiIndicatorState copy() {
+        return fromSnapshot(toSnapshot(), maxWindowSize);
     }
 
     /**
@@ -106,6 +174,10 @@ public class RsiIndicatorState {
         }
         double rs = avgGain / avgLoss;
         return 100.0 - (100.0 / (1.0 + rs));
+    }
+
+    public List<BigDecimal> getCloseWindowSnapshot() {
+        return List.copyOf(closeWindow);
     }
 
     public int getWindowSize() {

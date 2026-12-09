@@ -8,15 +8,12 @@ import ru.antipin.strategy.application.port.out.StrategyStateRepository;
 import ru.antipin.strategy.application.state.ServiceRuntimeState;
 import ru.antipin.strategy.domain.model.Candle;
 import ru.antipin.strategy.domain.model.Recommendation;
-import ru.antipin.strategy.domain.strategy.RsiIndicatorState;
 import ru.antipin.strategy.domain.strategy.RsiReversalEngine;
 import ru.antipin.strategy.domain.strategy.RsiStrategyParameters;
-import ru.antipin.strategy.domain.strategy.RunInstrumentKey;
-import ru.antipin.strategy.domain.strategy.StrategyStateKey;
 
 /**
- * Сценарий использования (Use Case): обработка закрытой свечи, расчет торговой стратегии
- * с изоляцией состояния по (runId, instrument, tradingDate) и публикация рекомендации.
+ * Сценарий использования (Use Case): идемпотентная обработка закрытой свечи,
+ * транзакционное сохранение входного события, рекомендации и состояния стратегии ДО публикации в Kafka.
  */
 public class ProcessCandleInteractor implements ProcessCandleUseCase {
 
@@ -48,26 +45,27 @@ public class ProcessCandleInteractor implements ProcessCandleUseCase {
             throw new IllegalArgumentException("Доменная модель свечи отсутствует");
         }
 
-        runtimeState.recordProcessedCandle(candle.sequenceNumber());
-
-        StrategyStateKey stateKey = new StrategyStateKey(
-                candle.runId(),
-                candle.ticker(),
-                candle.tradingDate()
-        );
-        RsiIndicatorState state = stateRepository.getOrCreateState(stateKey, strategyParameters.windowSize());
-        boolean sequenceGap = stateRepository.checkAndUpdateSequenceGap(
-                new RunInstrumentKey(candle.runId(), candle.ticker()),
-                candle.sequenceNumber()
-        );
-
-        Recommendation recommendation = strategyEngine.evaluate(
+        StrategyStateRepository.PersistenceResult result = stateRepository.evaluateAndPersistAtomically(
                 candle,
-                state,
-                sequenceGap,
-                strategyParameters,
-                startNanos
+                strategyParameters.windowSize(),
+                (workingState, sequenceGap) -> strategyEngine.evaluate(
+                        candle,
+                        workingState,
+                        sequenceGap,
+                        strategyParameters,
+                        startNanos
+                )
         );
+
+        Recommendation recommendation = result.recommendation();
+        if (result.duplicate()) {
+            log.info("Повторная доставка свечи [{}] (eventId={}, runId={}, seq={}) проигнорирована: " +
+                            "повторная рекомендация не создается и не публикуется.",
+                    candle.ticker(), candle.eventId(), candle.runId(), candle.sequenceNumber());
+            return recommendation;
+        }
+
+        runtimeState.recordProcessedCandle(candle.sequenceNumber());
 
         log.info("Принята свеча [{}] ({} / {}): runId={}, seq={}, Close={}, RSI={}, сигнал={} (conf={}, qty={}), reason={}",
                 candle.ticker(),
@@ -91,7 +89,10 @@ public class ProcessCandleInteractor implements ProcessCandleUseCase {
             log.warn("Статус REGISTERED в текущем запуске еще не подтвержден; отправляем рекомендацию по активной регистрации аккаунта.");
         }
 
-        recommendationPublisher.publish(recommendation, runtimeState::incrementPublishedRecommendations);
+        recommendationPublisher.publish(recommendation, () -> {
+            runtimeState.incrementPublishedRecommendations();
+            stateRepository.markRecommendationPublished(recommendation.recommendationId());
+        });
         return recommendation;
     }
 }

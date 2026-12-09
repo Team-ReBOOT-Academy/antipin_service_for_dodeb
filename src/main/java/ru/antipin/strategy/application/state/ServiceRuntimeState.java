@@ -53,6 +53,12 @@ public class ServiceRuntimeState {
         publishedRecommendations.incrementAndGet();
     }
 
+    public void restoreCounters(long restoredProcessedCandles, long restoredPublishedRecommendations, Long lastSequence) {
+        processedCandles.set(restoredProcessedCandles);
+        publishedRecommendations.set(restoredPublishedRecommendations);
+        lastProcessedSequenceNumber.set(lastSequence);
+    }
+
     public long getProcessedCandles() {
         return processedCandles.get();
     }

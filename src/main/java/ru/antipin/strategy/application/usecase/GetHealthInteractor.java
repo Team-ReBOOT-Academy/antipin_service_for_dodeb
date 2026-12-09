@@ -2,28 +2,36 @@ package ru.antipin.strategy.application.usecase;
 
 import ru.antipin.strategy.application.config.StrategySettings;
 import ru.antipin.strategy.application.port.in.GetHealthUseCase;
+import ru.antipin.strategy.application.port.out.DatabaseHealthPort;
 import ru.antipin.strategy.domain.model.HealthReport;
 
-import java.util.Collections;
+import java.util.Map;
 
 /**
- * Сценарий использования (Use Case): формирование отчета о состоянии сервиса для эндпоинта /health.
+ * Сценарий использования (Use Case): формирование отчета о состоянии сервиса и БД для эндпоинта /health.
  */
 public class GetHealthInteractor implements GetHealthUseCase {
 
     private final StrategySettings settings;
+    private final DatabaseHealthPort databaseHealthPort;
 
-    public GetHealthInteractor(StrategySettings settings) {
+    public GetHealthInteractor(StrategySettings settings, DatabaseHealthPort databaseHealthPort) {
         this.settings = settings;
+        this.databaseHealthPort = databaseHealthPort;
     }
 
     @Override
     public HealthReport getHealth() {
+        boolean dbUp = databaseHealthPort.isDatabaseUp();
+        HealthReport.ComponentHealth dbComponent = dbUp
+                ? new HealthReport.ComponentHealth("UP", null)
+                : new HealthReport.ComponentHealth("DOWN", "database connection unavailable");
+
         return new HealthReport(
-                "UP",
+                dbUp ? "UP" : "DEGRADED",
                 settings.serviceName(),
                 settings.version(),
-                Collections.emptyMap()
+                Map.of("database", dbComponent)
         );
     }
 }

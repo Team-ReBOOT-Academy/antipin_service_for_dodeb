@@ -36,21 +36,31 @@
 | `PORT` | `8080` | Порт встроенного веб-сервера |
 | `SERVICE_NAME` | `antipin_service_for_dodeb` | Уникальное имя сервиса в платформе |
 | `APP_VERSION` | `1.0.0` | Версия сервиса в формате SemVer |
+| `DB_HOST` | `localhost` | Хост PostgreSQL (`postgres` внутри Docker Compose) |
+| `DB_PORT` | `5433` | Порт PostgreSQL |
+| `POSTGRES_DB` | `strategy_db` | Имя базы данных PostgreSQL |
+| `POSTGRES_USER` | `strategy_user` | Пользователь PostgreSQL |
+| `POSTGRES_PASSWORD` | `strategy_pass` | Пароль пользователя PostgreSQL |
 
 ---
 
 ## Сборка и запуск
 
-### 1. Запуск через Docker (без среды разработки)
+### 1. Запуск PostgreSQL и сервиса через Docker Compose / скрипты
 
-Сборка Docker-образа:
+Поднять только локальную БД PostgreSQL (для запуска сервиса из IDE или через `./mvnw`):
 ```bash
-docker build -t antipin_service_for_dodeb:1.0.0 .
+docker compose up -d postgres
+# либо универсальным скриптом:
+./start-postgres.sh
 ```
 
-Запуск контейнера:
+Полная сборка и запуск сервиса вместе с PostgreSQL в Docker:
 ```bash
-docker run -d -p 8080:8080 --name trading-strategy antipin_service_for_dodeb:1.0.0
+docker compose up -d --build
+# либо:
+docker build -t antipin_service_for_dodeb:1.0.0 .
+./start-docker.sh
 ```
 
 Остановка контейнера (поддерживается Graceful Shutdown):
