@@ -9,6 +9,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 import ru.antipin.strategy.application.config.StrategySettings;
 import ru.antipin.strategy.application.port.out.RegistrationGatewayPort;
+import ru.antipin.strategy.infrastructure.adapter.kafka.KafkaEventTypes;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.EventEnvelope;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.RegistrationRequestPayload;
 
@@ -19,7 +20,7 @@ import ru.antipin.strategy.infrastructure.adapter.kafka.dto.RegistrationRequestP
 public class KafkaRegistrationGateway implements RegistrationGatewayPort {
 
     private static final Logger log = LoggerFactory.getLogger(KafkaRegistrationGateway.class);
-    private static final String EVENT_TYPE = "account.registration.request";
+    private static final String EVENT_TYPE = KafkaEventTypes.REGISTRATION_REQUEST;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;

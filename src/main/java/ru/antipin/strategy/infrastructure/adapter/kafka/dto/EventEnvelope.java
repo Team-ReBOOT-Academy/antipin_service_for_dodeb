@@ -1,5 +1,7 @@
 package ru.antipin.strategy.infrastructure.adapter.kafka.dto;
 
+import ru.antipin.strategy.infrastructure.adapter.kafka.KafkaEventTypes;
+
 import java.time.Instant;
 import java.util.UUID;
 
@@ -23,7 +25,7 @@ public record EventEnvelope<T>(
         return new EventEnvelope<>(
                 UUID.randomUUID().toString(),
                 eventType,
-                "1.0",
+                KafkaEventTypes.SCHEMA_VERSION,
                 Instant.now().toString(),
                 correlationId,
                 causationId,

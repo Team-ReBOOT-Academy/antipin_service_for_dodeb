@@ -13,6 +13,15 @@ import java.util.UUID;
 /**
  * Детерминированный движок стратегии RSI Reversal.
  * Анализирует только текущую и накопленные предыдущие свечи изолированно по (runId, instrument, tradingDate).
+ *
+ * <p>Порядок правил (первое сработавшее побеждает):
+ * <ol>
+ *   <li>FLATTEN — принудительное закрытие внутридневной позиции;</li>
+ *   <li>прогрев — недостаточно свечей, флаг warmup или MAIN_SESSION_WARMUP;</li>
+ *   <li>вне основной сессии новые позиции не открываются;</li>
+ *   <li>разворот из зоны перепроданности / перекупленности;</li>
+ *   <li>иначе HOLD.</li>
+ * </ol>
  */
 public class RsiReversalEngine {
 
@@ -26,32 +35,12 @@ public class RsiReversalEngine {
         synchronized (state) {
             state.appendClose(candle.close(), params);
 
-            String dataQuality = sequenceGap ? "DEGRADED" : "OK";
-            int positionBefore = state.getPositionLots();
+            Context ctx = new Context(candle, state, params, state.getPositionLots(),
+                    state.getCurrentRsi(), state.getPrevRsi(), buildBaseMetadata(candle, state, params));
 
-            Double currentRsi = state.getCurrentRsi();
-            Double prevRsi = state.getPrevRsi();
+            Decision decision = decide(ctx);
 
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("strategy", "rsi-reversal");
-            metadata.put("rsiPeriod", params.rsiPeriod());
-            metadata.put("candlesInWindow", state.getWindowSize());
-            metadata.put("totalCandles", state.getTotalCandlesSeen());
-            metadata.put("requiredCandles", params.minCandles());
-            metadata.put("tradingDate", candle.tradingDate());
-            metadata.put("sessionPhase", candle.sessionPhase().name());
-            metadata.put("timeframe", candle.timeframe());
-            if (currentRsi != null) {
-                metadata.put("rsi", round2(currentRsi));
-            }
-            if (prevRsi != null) {
-                metadata.put("prevRsi", round2(prevRsi));
-            }
-            metadata.put("positionBefore", positionBefore);
-
-            Decision decision = decide(candle, state, params, positionBefore, currentRsi, prevRsi, metadata);
-
-            metadata.put("positionAfter", state.getPositionLots());
+            ctx.metadata().put("positionAfter", state.getPositionLots());
             long processingTimeMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
 
             return new Recommendation(
@@ -65,234 +54,188 @@ public class RsiReversalEngine {
                     decision.signal(),
                     clampConfidence(decision.confidence()),
                     decision.suggestedQuantity(),
-                    dataQuality,
+                    sequenceGap ? "DEGRADED" : "OK",
                     decision.reason(),
                     processingTimeMs,
-                    Map.copyOf(metadata)
+                    Map.copyOf(ctx.metadata())
             );
         }
     }
 
-    private Decision decide(
-            Candle candle,
-            RsiIndicatorState state,
-            RsiStrategyParameters params,
-            int positionBefore,
-            Double currentRsi,
-            Double prevRsi,
-            Map<String, Object> metadata
-    ) {
-        SessionPhase phase = candle.sessionPhase();
+    // ---------------------------------------------------------------- принятие решения
 
-        // 1. Завершение торгового дня (FLATTEN): принудительное закрытие внутридневной позиции и запрет новых входов
-        if (phase == SessionPhase.FLATTEN) {
-            metadata.put("warmup", false);
-            if (positionBefore > 0) {
-                state.setPositionLots(0);
-                metadata.put("positionEffect", "CLOSE");
-                metadata.put("targetPosition", 0);
-                return new Decision(
-                        TradingSignal.SELL,
-                        1.0,
-                        positionBefore,
-                        "FLATTEN: closing intraday long position (" + positionBefore + " lots) before end of trading day"
-                );
-            }
-            if (positionBefore < 0) {
-                int qtyToClose = Math.abs(positionBefore);
-                state.setPositionLots(0);
-                metadata.put("positionEffect", "CLOSE");
-                metadata.put("targetPosition", 0);
-                return new Decision(
-                        TradingSignal.BUY,
-                        1.0,
-                        qtyToClose,
-                        "FLATTEN: closing intraday short position (" + qtyToClose + " lots) before end of trading day"
-                );
-            }
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    "FLATTEN: no open intraday position, new entries disabled"
-            );
+    private Decision decide(Context ctx) {
+        if (ctx.phase() == SessionPhase.FLATTEN) {
+            ctx.metadata().put("warmup", false);
+            return decideFlatten(ctx);
         }
-
-        // 2. Период прогрева (недостаточно свечей, флаг warmup или фаза MAIN_SESSION_WARMUP)
-        if (state.getTotalCandlesSeen() < params.minCandles()
-                || candle.warmup()
-                || phase == SessionPhase.MAIN_SESSION_WARMUP
-                || currentRsi == null) {
-            metadata.put("warmup", true);
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(
-                            Locale.US,
-                            "WARMUP: accumulated %d/%d candles (phase=%s)",
-                            state.getTotalCandlesSeen(),
-                            params.minCandles(),
-                            phase.name()
-                    )
-            );
+        if (isWarmup(ctx)) {
+            ctx.metadata().put("warmup", true);
+            return holdWarmup(ctx);
         }
+        ctx.metadata().put("warmup", false);
 
-        metadata.put("warmup", false);
-
-        // 3. Вне основной торговой сессии новые позиции не открываются
-        if (!phase.allowsNewEntries()) {
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(
-                            Locale.US,
-                            "%s: holding outside main session (RSI=%.2f)",
-                            phase.name(),
-                            currentRsi
-                    )
-            );
+        if (!ctx.phase().allowsNewEntries()) {
+            return hold(String.format(Locale.US, "%s: holding outside main session (RSI=%.2f)",
+                    ctx.phase().name(), ctx.currentRsi()));
         }
-
-        // 4. Нужны как минимум 2 значения RSI для фиксации разворота направления
-        if (prevRsi == null) {
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(Locale.US, "RSI=%.2f calculated, awaiting next candle to confirm direction", currentRsi)
-            );
+        if (ctx.prevRsi() == null) {
+            return hold(String.format(Locale.US,
+                    "RSI=%.2f calculated, awaiting next candle to confirm direction", ctx.currentRsi()));
         }
-
-        boolean oversoldReversal = (state.isOversoldArmed() || prevRsi <= params.oversoldThreshold())
-                && currentRsi > prevRsi
-                && currentRsi < params.overboughtThreshold();
-
-        if (oversoldReversal) {
-            double extremum = Math.min(state.getMinRsiInZone(), prevRsi);
-            state.disarmOversold();
-
-            if (positionBefore < 0) {
-                int qtyToClose = Math.abs(positionBefore);
-                state.setPositionLots(0);
-                metadata.put("positionEffect", "CLOSE");
-                metadata.put("targetPosition", 0);
-                double conf = computeOversoldConfidence(extremum, params.oversoldThreshold());
-                return new Decision(
-                        TradingSignal.BUY,
-                        conf,
-                        qtyToClose,
-                        String.format(
-                                Locale.US,
-                                "RSI reversal up from oversold (%.2f -> %.2f): closing short position",
-                                prevRsi, currentRsi
-                        )
-                );
-            }
-            if (positionBefore == 0) {
-                state.setPositionLots(params.lotsPerTrade());
-                double conf = computeOversoldConfidence(extremum, params.oversoldThreshold());
-                return new Decision(
-                        TradingSignal.BUY,
-                        conf,
-                        params.lotsPerTrade(),
-                        String.format(
-                                Locale.US,
-                                "RSI reversal up from oversold (%.2f -> %.2f, min=%.2f <= %.1f)",
-                                prevRsi, currentRsi, extremum, params.oversoldThreshold()
-                        )
-                );
-            }
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(Locale.US, "RSI recovering (%.2f -> %.2f), long position already open", prevRsi, currentRsi)
-            );
+        if (isOversoldReversal(ctx)) {
+            return decideOversoldReversal(ctx);
         }
-
-        boolean overboughtReversal = (state.isOverboughtArmed() || prevRsi >= params.overboughtThreshold())
-                && currentRsi < prevRsi
-                && currentRsi > params.oversoldThreshold();
-
-        if (overboughtReversal) {
-            double extremum = Math.max(state.getMaxRsiInZone(), prevRsi);
-            state.disarmOverbought();
-
-            if (positionBefore > 0) {
-                state.setPositionLots(0);
-                metadata.put("positionEffect", "CLOSE");
-                metadata.put("targetPosition", 0);
-                double conf = computeOverboughtConfidence(extremum, params.overboughtThreshold());
-                return new Decision(
-                        TradingSignal.SELL,
-                        conf,
-                        positionBefore,
-                        String.format(
-                                Locale.US,
-                                "RSI reversal down from overbought (%.2f -> %.2f, max=%.2f >= %.1f): closing long position",
-                                prevRsi, currentRsi, extremum, params.overboughtThreshold()
-                        )
-                );
-            }
-            if (positionBefore == 0 && params.allowShort()) {
-                state.setPositionLots(-params.lotsPerTrade());
-                double conf = computeOverboughtConfidence(extremum, params.overboughtThreshold());
-                return new Decision(
-                        TradingSignal.SELL,
-                        conf,
-                        params.lotsPerTrade(),
-                        String.format(
-                                Locale.US,
-                                "RSI reversal down from overbought (%.2f -> %.2f, max=%.2f >= %.1f): opening short",
-                                prevRsi, currentRsi, extremum, params.overboughtThreshold()
-                        )
-                );
-            }
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(
-                            Locale.US,
-                            "RSI overbought reversal (%.2f -> %.2f), short selling disabled or already short",
-                            prevRsi, currentRsi
-                    )
-            );
+        if (isOverboughtReversal(ctx)) {
+            return decideOverboughtReversal(ctx);
         }
-
-        if (state.isOversoldArmed()) {
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(Locale.US, "RSI in oversold zone (%.2f), awaiting upward bounce", currentRsi)
-            );
-        }
-        if (state.isOverboughtArmed()) {
-            return new Decision(
-                    TradingSignal.HOLD,
-                    0.0,
-                    0,
-                    String.format(Locale.US, "RSI in overbought zone (%.2f), awaiting downward turn", currentRsi)
-            );
-        }
-
-        return new Decision(
-                TradingSignal.HOLD,
-                0.0,
-                0,
-                String.format(Locale.US, "RSI neutral (%.2f), holding position", currentRsi)
-        );
+        return holdInsideZone(ctx);
     }
 
-    private static double computeOversoldConfidence(double extremumRsi, double oversoldThreshold) {
+    private boolean isWarmup(Context ctx) {
+        return ctx.state().getTotalCandlesSeen() < ctx.params().minCandles()
+                || ctx.candle().warmup()
+                || ctx.phase() == SessionPhase.MAIN_SESSION_WARMUP
+                || ctx.currentRsi() == null;
+    }
+
+    private boolean isOversoldReversal(Context ctx) {
+        return (ctx.state().isOversoldArmed() || ctx.prevRsi() <= ctx.params().oversoldThreshold())
+                && ctx.currentRsi() > ctx.prevRsi()
+                && ctx.currentRsi() < ctx.params().overboughtThreshold();
+    }
+
+    private boolean isOverboughtReversal(Context ctx) {
+        return (ctx.state().isOverboughtArmed() || ctx.prevRsi() >= ctx.params().overboughtThreshold())
+                && ctx.currentRsi() < ctx.prevRsi()
+                && ctx.currentRsi() > ctx.params().oversoldThreshold();
+    }
+
+    // ---------------------------------------------------------------- отдельные правила
+
+    /** Конец торгового дня: позиция закрывается принудительно, новые входы запрещены. */
+    private Decision decideFlatten(Context ctx) {
+        int position = ctx.positionBefore();
+        if (position == 0) {
+            return hold("FLATTEN: no open intraday position, new entries disabled");
+        }
+        TradingSignal closingSignal = position > 0 ? TradingSignal.SELL : TradingSignal.BUY;
+        String side = position > 0 ? "long" : "short";
+        int quantity = Math.abs(position);
+        markClosed(ctx);
+        return new Decision(closingSignal, 1.0, quantity, String.format(Locale.US,
+                "FLATTEN: closing intraday %s position (%d lots) before end of trading day", side, quantity));
+    }
+
+    /** Разворот вверх из перепроданности: закрываем шорт либо открываем лонг. */
+    private Decision decideOversoldReversal(Context ctx) {
+        RsiIndicatorState state = ctx.state();
+        RsiStrategyParameters params = ctx.params();
+        double extremum = Math.min(state.getMinRsiInZone(), ctx.prevRsi());
+        state.disarmOversold();
+        double confidence = confidenceBelow(extremum, params.oversoldThreshold());
+
+        if (ctx.positionBefore() < 0) {
+            int quantity = Math.abs(ctx.positionBefore());
+            markClosed(ctx);
+            return new Decision(TradingSignal.BUY, confidence, quantity, String.format(Locale.US,
+                    "RSI reversal up from oversold (%.2f -> %.2f): closing short position",
+                    ctx.prevRsi(), ctx.currentRsi()));
+        }
+        if (ctx.positionBefore() == 0) {
+            state.setPositionLots(params.lotsPerTrade());
+            return new Decision(TradingSignal.BUY, confidence, params.lotsPerTrade(), String.format(Locale.US,
+                    "RSI reversal up from oversold (%.2f -> %.2f, min=%.2f <= %.1f)",
+                    ctx.prevRsi(), ctx.currentRsi(), extremum, params.oversoldThreshold()));
+        }
+        return hold(String.format(Locale.US,
+                "RSI recovering (%.2f -> %.2f), long position already open", ctx.prevRsi(), ctx.currentRsi()));
+    }
+
+    /** Разворот вниз из перекупленности: закрываем лонг либо (если разрешено) открываем шорт. */
+    private Decision decideOverboughtReversal(Context ctx) {
+        RsiIndicatorState state = ctx.state();
+        RsiStrategyParameters params = ctx.params();
+        double extremum = Math.max(state.getMaxRsiInZone(), ctx.prevRsi());
+        state.disarmOverbought();
+        double confidence = confidenceAbove(extremum, params.overboughtThreshold());
+
+        if (ctx.positionBefore() > 0) {
+            int quantity = ctx.positionBefore();
+            markClosed(ctx);
+            return new Decision(TradingSignal.SELL, confidence, quantity, String.format(Locale.US,
+                    "RSI reversal down from overbought (%.2f -> %.2f, max=%.2f >= %.1f): closing long position",
+                    ctx.prevRsi(), ctx.currentRsi(), extremum, params.overboughtThreshold()));
+        }
+        if (ctx.positionBefore() == 0 && params.allowShort()) {
+            state.setPositionLots(-params.lotsPerTrade());
+            return new Decision(TradingSignal.SELL, confidence, params.lotsPerTrade(), String.format(Locale.US,
+                    "RSI reversal down from overbought (%.2f -> %.2f, max=%.2f >= %.1f): opening short",
+                    ctx.prevRsi(), ctx.currentRsi(), extremum, params.overboughtThreshold()));
+        }
+        return hold(String.format(Locale.US,
+                "RSI overbought reversal (%.2f -> %.2f), short selling disabled or already short",
+                ctx.prevRsi(), ctx.currentRsi()));
+    }
+
+    private Decision holdWarmup(Context ctx) {
+        return hold(String.format(Locale.US, "WARMUP: accumulated %d/%d candles (phase=%s)",
+                ctx.state().getTotalCandlesSeen(), ctx.params().minCandles(), ctx.phase().name()));
+    }
+
+    private Decision holdInsideZone(Context ctx) {
+        if (ctx.state().isOversoldArmed()) {
+            return hold(String.format(Locale.US,
+                    "RSI in oversold zone (%.2f), awaiting upward bounce", ctx.currentRsi()));
+        }
+        if (ctx.state().isOverboughtArmed()) {
+            return hold(String.format(Locale.US,
+                    "RSI in overbought zone (%.2f), awaiting downward turn", ctx.currentRsi()));
+        }
+        return hold(String.format(Locale.US, "RSI neutral (%.2f), holding position", ctx.currentRsi()));
+    }
+
+    // ---------------------------------------------------------------- вспомогательные методы
+
+    private Map<String, Object> buildBaseMetadata(Candle candle, RsiIndicatorState state, RsiStrategyParameters params) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("strategy", "rsi-reversal");
+        metadata.put("rsiPeriod", params.rsiPeriod());
+        metadata.put("candlesInWindow", state.getWindowSize());
+        metadata.put("totalCandles", state.getTotalCandlesSeen());
+        metadata.put("requiredCandles", params.minCandles());
+        metadata.put("tradingDate", candle.tradingDate());
+        metadata.put("sessionPhase", candle.sessionPhase().name());
+        metadata.put("timeframe", candle.timeframe());
+        if (state.getCurrentRsi() != null) {
+            metadata.put("rsi", round2(state.getCurrentRsi()));
+        }
+        if (state.getPrevRsi() != null) {
+            metadata.put("prevRsi", round2(state.getPrevRsi()));
+        }
+        metadata.put("positionBefore", state.getPositionLots());
+        return metadata;
+    }
+
+    /** Явное закрытие позиции по Главе 8: positionEffect = CLOSE и targetPosition = 0. */
+    private void markClosed(Context ctx) {
+        ctx.state().setPositionLots(0);
+        ctx.metadata().put("positionEffect", "CLOSE");
+        ctx.metadata().put("targetPosition", 0);
+    }
+
+    private static Decision hold(String reason) {
+        return new Decision(TradingSignal.HOLD, 0.0, 0, reason);
+    }
+
+    /** Чем глубже RSI уходил ниже порога перепроданности, тем выше уверенность. */
+    private static double confidenceBelow(double extremumRsi, double oversoldThreshold) {
         double depth = Math.max(0.0, oversoldThreshold - extremumRsi);
         return clampConfidence(round2(0.5 + depth / Math.max(1.0, oversoldThreshold)));
     }
 
-    private static double computeOverboughtConfidence(double extremumRsi, double overboughtThreshold) {
+    /** Чем глубже RSI уходил выше порога перекупленности, тем выше уверенность. */
+    private static double confidenceAbove(double extremumRsi, double overboughtThreshold) {
         double depth = Math.max(0.0, extremumRsi - overboughtThreshold);
         double span = Math.max(1.0, 100.0 - overboughtThreshold);
         return clampConfidence(round2(0.5 + depth / span));
@@ -304,6 +247,21 @@ public class RsiReversalEngine {
 
     private static double round2(double value) {
         return Math.round(value * 100.0) / 100.0;
+    }
+
+    /** Все входные данные одного расчета; metadata изменяемая и пополняется по ходу принятия решения. */
+    private record Context(
+            Candle candle,
+            RsiIndicatorState state,
+            RsiStrategyParameters params,
+            int positionBefore,
+            Double currentRsi,
+            Double prevRsi,
+            Map<String, Object> metadata
+    ) {
+        SessionPhase phase() {
+            return candle.sessionPhase();
+        }
     }
 
     private record Decision(TradingSignal signal, double confidence, int suggestedQuantity, String reason) {

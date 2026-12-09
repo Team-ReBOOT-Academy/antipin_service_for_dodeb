@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import ru.antipin.strategy.application.config.StrategySettings;
 import ru.antipin.strategy.application.port.out.RecommendationPublisherPort;
 import ru.antipin.strategy.domain.model.Recommendation;
+import ru.antipin.strategy.infrastructure.adapter.kafka.KafkaEventTypes;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.EventEnvelope;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.RecommendationCreatedPayload;
 
@@ -19,7 +20,7 @@ import ru.antipin.strategy.infrastructure.adapter.kafka.dto.RecommendationCreate
 public class KafkaRecommendationPublisher implements RecommendationPublisherPort {
 
     private static final Logger log = LoggerFactory.getLogger(KafkaRecommendationPublisher.class);
-    private static final String EVENT_TYPE = "strategy.recommendation.created";
+    private static final String EVENT_TYPE = KafkaEventTypes.RECOMMENDATION_CREATED;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;

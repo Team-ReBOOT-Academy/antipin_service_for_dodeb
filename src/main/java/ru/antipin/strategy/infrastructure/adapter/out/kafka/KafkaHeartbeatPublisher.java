@@ -9,6 +9,7 @@ import org.springframework.stereotype.Component;
 import ru.antipin.strategy.application.config.StrategySettings;
 import ru.antipin.strategy.application.port.out.HeartbeatPublisherPort;
 import ru.antipin.strategy.domain.model.ServiceHeartbeat;
+import ru.antipin.strategy.infrastructure.adapter.kafka.KafkaEventTypes;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.EventEnvelope;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.ServiceHeartbeatPayload;
 
@@ -19,7 +20,7 @@ import ru.antipin.strategy.infrastructure.adapter.kafka.dto.ServiceHeartbeatPayl
 public class KafkaHeartbeatPublisher implements HeartbeatPublisherPort {
 
     private static final Logger log = LoggerFactory.getLogger(KafkaHeartbeatPublisher.class);
-    private static final String EVENT_TYPE = "account.service.heartbeat";
+    private static final String EVENT_TYPE = KafkaEventTypes.SERVICE_HEARTBEAT;
 
     private final KafkaTemplate<String, String> kafkaTemplate;
     private final ObjectMapper objectMapper;

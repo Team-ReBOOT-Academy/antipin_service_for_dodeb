@@ -73,6 +73,7 @@ class PlatformKafkaListenerTest {
 
         listener = new PlatformKafkaListener(
                 objectMapper,
+                new CandleEventMapper(),
                 new RegisterServiceInteractor(settings, runtimeState, registrationGateway),
                 new ProcessCandleInteractor(
                         runtimeState,

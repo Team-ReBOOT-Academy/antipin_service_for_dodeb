@@ -8,16 +8,14 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 import ru.antipin.strategy.application.port.in.ProcessCandleUseCase;
 import ru.antipin.strategy.application.port.in.RegisterServiceUseCase;
-import ru.antipin.strategy.domain.model.Candle;
-import ru.antipin.strategy.domain.model.SessionPhase;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.EventEnvelope;
-import ru.antipin.strategy.infrastructure.adapter.kafka.dto.InstrumentPayload;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.MarketCandleClosedPayload;
 import ru.antipin.strategy.infrastructure.adapter.kafka.dto.RegistrationResultPayload;
 
 /**
- * Входной Kafka-адаптер: десериализует входящие события платформы, проверяет транспортный конверт
- * и передает доменные объекты во входные порты (Use Cases).
+ * Входной Kafka-адаптер: десериализует входящие события платформы и передает
+ * доменные объекты во входные порты (Use Cases). Любая ошибка одного сообщения
+ * логируется и не останавливает получателя.
  */
 @Component
 public class PlatformKafkaListener {
@@ -25,15 +23,18 @@ public class PlatformKafkaListener {
     private static final Logger log = LoggerFactory.getLogger(PlatformKafkaListener.class);
 
     private final ObjectMapper objectMapper;
+    private final CandleEventMapper candleEventMapper;
     private final RegisterServiceUseCase registerServiceUseCase;
     private final ProcessCandleUseCase processCandleUseCase;
 
     public PlatformKafkaListener(
             ObjectMapper objectMapper,
+            CandleEventMapper candleEventMapper,
             RegisterServiceUseCase registerServiceUseCase,
             ProcessCandleUseCase processCandleUseCase
     ) {
         this.objectMapper = objectMapper;
+        this.candleEventMapper = candleEventMapper;
         this.registerServiceUseCase = registerServiceUseCase;
         this.processCandleUseCase = processCandleUseCase;
     }
@@ -68,69 +69,9 @@ public class PlatformKafkaListener {
                     message,
                     new TypeReference<>() {}
             );
-            Candle candle = mapToDomainCandle(envelope);
-            processCandleUseCase.processCandle(candle, startNanos);
+            processCandleUseCase.processCandle(candleEventMapper.toDomain(envelope), startNanos);
         } catch (Exception e) {
             log.warn("Некорректное сообщение свечи отклонено (слушатель продолжает работу): {}", e.getMessage());
         }
-    }
-
-    private Candle mapToDomainCandle(EventEnvelope<MarketCandleClosedPayload> envelope) {
-        if (envelope == null) {
-            throw new IllegalArgumentException("Общая обертка события отсутствует");
-        }
-        if (!"market.candle.closed".equals(envelope.eventType())) {
-            throw new IllegalArgumentException("Неожиданный eventType: " + envelope.eventType());
-        }
-        if (!"1.0".equals(envelope.schemaVersion())) {
-            throw new IllegalArgumentException("Неподдерживаемая schemaVersion: " + envelope.schemaVersion());
-        }
-        if (envelope.occurredAt() == null || envelope.occurredAt().isBlank()) {
-            throw new IllegalArgumentException("Отсутствует обязательное поле: occurredAt");
-        }
-        if (envelope.producer() == null || envelope.producer().isBlank()) {
-            throw new IllegalArgumentException("Отсутствует обязательное поле: producer");
-        }
-        MarketCandleClosedPayload payload = envelope.payload();
-        if (payload == null) {
-            throw new IllegalArgumentException("payload свечи отсутствует");
-        }
-        InstrumentPayload instrument = payload.instrument();
-        if (instrument == null) {
-            throw new IllegalArgumentException("payload.instrument отсутствует");
-        }
-        if (instrument.lotSize() == null) {
-            throw new IllegalArgumentException("payload.instrument.lotSize должен быть > 0");
-        }
-        if (payload.sequenceNumber() == null) {
-            throw new IllegalArgumentException("payload.sequenceNumber должен быть >= 1");
-        }
-        if (payload.volume() == null) {
-            throw new IllegalArgumentException("payload.volume должен быть >= 0");
-        }
-        if (payload.isWarmup() == null) {
-            throw new IllegalArgumentException("payload.isWarmup отсутствует");
-        }
-
-        return new Candle(
-                envelope.eventId(),
-                envelope.correlationId(),
-                payload.runId(),
-                payload.groupId(),
-                instrument.ticker(),
-                instrument.currency(),
-                instrument.lotSize(),
-                payload.timeframe(),
-                payload.sequenceNumber(),
-                payload.candleTime(),
-                payload.tradingDate(),
-                SessionPhase.fromString(payload.sessionPhase()),
-                Candle.parsePositivePrice(payload.open(), "payload.open"),
-                Candle.parsePositivePrice(payload.high(), "payload.high"),
-                Candle.parsePositivePrice(payload.low(), "payload.low"),
-                Candle.parsePositivePrice(payload.close(), "payload.close"),
-                payload.volume(),
-                payload.isWarmup()
-        );
     }
 }

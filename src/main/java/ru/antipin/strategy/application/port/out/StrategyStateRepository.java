@@ -3,8 +3,6 @@ package ru.antipin.strategy.application.port.out;
 import ru.antipin.strategy.domain.model.Candle;
 import ru.antipin.strategy.domain.model.Recommendation;
 import ru.antipin.strategy.domain.strategy.RsiIndicatorState;
-import ru.antipin.strategy.domain.strategy.RunInstrumentKey;
-import ru.antipin.strategy.domain.strategy.StrategyStateKey;
 
 /**
  * Выходной порт транзакционного хранения свечей, рекомендаций, состояний стратегии
@@ -45,8 +43,4 @@ public interface StrategyStateRepository {
     void markRecommendationPublished(String recommendationId);
 
     RecoverySummary restoreFromStorage(int maxWindowSize);
-
-    RsiIndicatorState getOrCreateState(StrategyStateKey key, int maxWindowSize);
-
-    boolean checkAndUpdateSequenceGap(RunInstrumentKey key, long sequenceNumber);
 }

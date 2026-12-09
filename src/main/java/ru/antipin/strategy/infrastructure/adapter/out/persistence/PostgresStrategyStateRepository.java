@@ -37,6 +37,12 @@ public class PostgresStrategyStateRepository implements StrategyStateRepository 
 
     private static final Logger log = LoggerFactory.getLogger(PostgresStrategyStateRepository.class);
 
+    private static final String SELECT_STRATEGY_STATES = """
+            SELECT run_id, instrument, trading_date, close_window_csv, total_candles_seen, prev_close,
+                   sum_initial_gain, sum_initial_loss, avg_gain, avg_loss, prev_rsi, current_rsi,
+                   oversold_armed, min_rsi_in_zone, overbought_armed, max_rsi_in_zone, position_lots
+            FROM strategy_states""";
+
     private final JdbcTemplate jdbcTemplate;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
@@ -143,12 +149,7 @@ public class PostgresStrategyStateRepository implements StrategyStateRepository 
         lastSequenceCache.clear();
 
         List<RestoredStateRow> stateRows = jdbcTemplate.query(
-                """
-                SELECT run_id, instrument, trading_date, close_window_csv, total_candles_seen, prev_close,
-                       sum_initial_gain, sum_initial_loss, avg_gain, avg_loss, prev_rsi, current_rsi,
-                       oversold_armed, min_rsi_in_zone, overbought_armed, max_rsi_in_zone, position_lots
-                FROM strategy_states
-                """,
+                SELECT_STRATEGY_STATES,
                 (rs, rowNum) -> mapStateRow(rs)
         );
 
@@ -194,48 +195,21 @@ public class PostgresStrategyStateRepository implements StrategyStateRepository 
         );
     }
 
-    @Override
-    public RsiIndicatorState getOrCreateState(StrategyStateKey key, int maxWindowSize) {
-        return getOrLoadState(key, maxWindowSize);
-    }
-
-    @Override
-    public boolean checkAndUpdateSequenceGap(RunInstrumentKey key, long sequenceNumber) {
-        Object lock = keyLocks.computeIfAbsent(key, ignored -> new Object());
-        synchronized (lock) {
-            Long prevSeq = getOrLoadLastSequence(key);
-            boolean gap = prevSeq != null && sequenceNumber != prevSeq + 1;
-            long updated = prevSeq == null ? sequenceNumber : Math.max(prevSeq, sequenceNumber);
-            upsertInstrumentSequence(key, updated);
-            lastSequenceCache.put(key, updated);
-            return gap;
-        }
-    }
-
     private RsiIndicatorState getOrLoadState(StrategyStateKey key, int maxWindowSize) {
         RsiIndicatorState cached = statesCache.get(key);
         if (cached != null) {
             return cached;
         }
         List<RestoredStateRow> rows = jdbcTemplate.query(
-                """
-                SELECT run_id, instrument, trading_date, close_window_csv, total_candles_seen, prev_close,
-                       sum_initial_gain, sum_initial_loss, avg_gain, avg_loss, prev_rsi, current_rsi,
-                       oversold_armed, min_rsi_in_zone, overbought_armed, max_rsi_in_zone, position_lots
-                FROM strategy_states
-                WHERE run_id = ? AND instrument = ? AND trading_date = ?
-                """,
+                SELECT_STRATEGY_STATES + " WHERE run_id = ? AND instrument = ? AND trading_date = ?",
                 (rs, rowNum) -> mapStateRow(rs),
                 key.runId(), key.instrument(), key.tradingDate()
         );
-        if (!rows.isEmpty()) {
-            RsiIndicatorState restored = RsiIndicatorState.fromSnapshot(rows.get(0).snapshot(), maxWindowSize);
-            statesCache.put(key, restored);
-            return restored;
-        }
-        RsiIndicatorState fresh = new RsiIndicatorState(maxWindowSize);
-        statesCache.put(key, fresh);
-        return fresh;
+        RsiIndicatorState state = rows.isEmpty()
+                ? new RsiIndicatorState(maxWindowSize)
+                : RsiIndicatorState.fromSnapshot(rows.get(0).snapshot(), maxWindowSize);
+        statesCache.put(key, state);
+        return state;
     }
 
     private Long getOrLoadLastSequence(RunInstrumentKey key) {

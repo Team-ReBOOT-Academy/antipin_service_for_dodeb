@@ -176,10 +176,6 @@ public class RsiIndicatorState {
         return 100.0 - (100.0 / (1.0 + rs));
     }
 
-    public List<BigDecimal> getCloseWindowSnapshot() {
-        return List.copyOf(closeWindow);
-    }
-
     public int getWindowSize() {
         return closeWindow.size();
     }
